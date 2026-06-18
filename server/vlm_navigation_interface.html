@@ -199,8 +199,19 @@
         <!-- Image Upload and Navigation -->
         <div class="section">
             <h2>Navigation Prediction</h2>
+
+            <div class="form-group" style="background:#eef6ff; padding:15px; border-radius:6px; border:1px solid #cfe3ff;">
+                <label for="sampleSelect">📂 Choose a dataset sample (validation split) — image + ground-truth trajectory:</label>
+                <select id="sampleSelect"><option value="">Loading samples…</option></select>
+                <div style="margin-top:8px;">
+                    <button onclick="loadDatasetSample()">Load Sample</button>
+                    <span id="sampleStatus" style="margin-left:10px; font-size:13px;"></span>
+                </div>
+                <p style="font-size:12px; color:#666; margin:8px 0 0;">Loads the sample's image and its language prompt automatically. Predicted trajectories are shown in color; the <span style="color:#1faa1f; font-weight:bold;">ground truth</span> is drawn in green.</p>
+            </div>
+
             <div class="form-group">
-                <label>Upload Image:</label>
+                <label>…or upload your own image:</label>
                 <div class="upload-area" id="uploadArea" onclick="document.getElementById('imageInput').click()">
                     <input type="file" id="imageInput" accept="image/*" style="display: none;" onchange="handleImageUpload(event)">
                     <p>Click to select an image or drag and drop</p>
@@ -214,6 +225,11 @@
             <div class="coordinates" id="coordinates" style="display: none;">
                 <strong>Click coordinates:</strong> <span id="coordText"></span><br>
                 <strong>Navigation prompt:</strong> <span id="promptText"></span>
+            </div>
+
+            <div class="form-group">
+                <label for="textPrompt">Navigation prompt (auto-filled from dataset sample; editable):</label>
+                <textarea id="textPrompt" placeholder="Loaded from a dataset sample, or built from your click on an uploaded image."></textarea>
             </div>
 
             <!-- Generation Parameters -->
@@ -283,6 +299,9 @@
         }
 
         function handleImageFile(file) {
+            // Uploaded images have no ground truth / preset prompt
+            window.gtSub = null; window.gtFull = null;
+            document.getElementById('textPrompt').value = '';
             // Compress image if it's too large
             if (file.size > 1024 * 1024) { // If larger than 1MB
                 document.getElementById('uploadArea').innerHTML = '<p>Compressing large image...</p>';
@@ -318,7 +337,7 @@
             }
         }
 
-        function drawTrajectoriesOnImage(trajectories, clickCoords) {
+        function drawTrajectoriesOnImage(trajectories, clickCoords, gtSub, gtFull) {
             const img = document.getElementById('imagePreview');
             const canvas = document.getElementById('trajectoryCanvas');
             const ctx = canvas.getContext('2d');
@@ -422,6 +441,41 @@
                     ctx.stroke();
                 });
             });
+
+            // ---- Ground-truth trajectory (green) ----
+            const GT = '#1faa1f';
+            // faint full path
+            if (gtFull && gtFull.length > 1) {
+                ctx.strokeStyle = 'rgba(31,170,31,0.35)';
+                ctx.lineWidth = 6;
+                ctx.beginPath();
+                gtFull.forEach((p, i) => {
+                    const px = p[0] * scaleX, py = p[1] * scaleY;
+                    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+                });
+                ctx.stroke();
+            }
+            // subsampled GT waypoints (the model's actual target) as green diamonds
+            if (gtSub && gtSub.length > 0) {
+                ctx.strokeStyle = GT;
+                ctx.lineWidth = 3;
+                ctx.setLineDash([8, 4]);
+                ctx.beginPath();
+                ctx.moveTo(egoX, egoY);
+                gtSub.forEach((p) => ctx.lineTo(p[0] * scaleX, p[1] * scaleY));
+                ctx.stroke();
+                ctx.setLineDash([]);
+                gtSub.forEach((p) => {
+                    const px = p[0] * scaleX, py = p[1] * scaleY, s = 7;
+                    ctx.fillStyle = GT;
+                    ctx.strokeStyle = '#0a5a0a';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.moveTo(px, py - s); ctx.lineTo(px + s, py);
+                    ctx.lineTo(px, py + s); ctx.lineTo(px - s, py);
+                    ctx.closePath(); ctx.fill(); ctx.stroke();
+                });
+            }
         }
         
         function clearTrajectoryVisualization() {
@@ -429,6 +483,61 @@
             const ctx = canvas.getContext('2d');
             ctx.clearRect(0, 0, canvas.width, canvas.height);
             canvas.style.display = 'none';
+        }
+
+        async function loadSampleList() {
+            const serverUrl = document.getElementById('serverUrl').value || window.location.origin;
+            const sel = document.getElementById('sampleSelect');
+            try {
+                const res = await fetch(`${serverUrl}/dataset/samples`);
+                const data = await res.json();
+                if (!data.samples || !data.samples.length) {
+                    sel.innerHTML = '<option value="">(no samples found)</option>'; return;
+                }
+                sel.innerHTML = '<option value="">— select a sample —</option>' +
+                    data.samples.map(s => `<option value="${s.id}">${s.label}</option>`).join('');
+            } catch (e) {
+                sel.innerHTML = `<option value="">(error: ${e.message})</option>`;
+            }
+        }
+
+        async function loadDatasetSample() {
+            const serverUrl = document.getElementById('serverUrl').value || window.location.origin;
+            const sid = document.getElementById('sampleSelect').value;
+            const status = document.getElementById('sampleStatus');
+            if (sid === '') { status.textContent = 'Pick a sample first.'; return; }
+            status.textContent = 'Loading…';
+            try {
+                const res = await fetch(`${serverUrl}/dataset/sample/${sid}`);
+                const s = await res.json();
+                if (s.error) { status.innerHTML = `<span class="error">${s.error}</span>`; return; }
+
+                currentImage = 'data:image/jpeg;base64,' + s.image_base64;
+                window.gtSub = s.gt_subsampled_2d;
+                window.gtFull = s.gt_full_2d;
+                clickCoordinates = { x: s.goal_2d[0], y: s.goal_2d[1] };
+
+                document.getElementById('textPrompt').value = s.text;
+                document.getElementById('promptText').textContent = s.text;
+                document.getElementById('coordText').textContent =
+                    `goal (${s.goal_2d[0]}, ${s.goal_2d[1]})  |  category: ${s.category}`;
+                document.getElementById('coordinates').style.display = 'block';
+                document.getElementById('predictButton').disabled = false;
+
+                const preview = document.getElementById('imagePreview');
+                document.getElementById('uploadArea').style.display = 'none';
+                preview.style.display = 'block';
+                preview.onload = () => {
+                    clearTrajectoryVisualization();
+                    drawTrajectoriesOnImage([], clickCoordinates, window.gtSub, window.gtFull);
+                    preview.onload = null;
+                };
+                preview.src = currentImage;
+                document.getElementById('responseSection').style.display = 'none';
+                status.innerHTML = `<span class="success">Loaded #${s.id} [${s.category}] — green = ground truth. Now click "Predict Navigation".</span>`;
+            } catch (e) {
+                status.innerHTML = `<span class="error">Error: ${e.message}</span>`;
+            }
         }
 
         function compressImage(file, callback) {
@@ -598,13 +707,16 @@
                 // Convert image to base64 (remove data URL prefix)
                 const base64Image = currentImage.split(',')[1];
                 
-                // Get click coordinates and create navigation prompt
+                // Prefer the editable prompt (auto-filled from dataset sample); else build from click
                 const img = document.getElementById('imagePreview');
-                const xPercent = Math.round((clickCoordinates.x / img.naturalWidth) * 1024);
-                const yPercent = Math.round((clickCoordinates.y / img.naturalHeight) * 1024);
-                const xToken = `<loc${xPercent.toString().padStart(4, '0')}>`;
-                const yToken = `<loc${yPercent.toString().padStart(4, '0')}>`;
-                const textPrompt = `Navigate to x=${xToken}, y=${yToken}`;
+                let textPrompt = document.getElementById('textPrompt').value.trim();
+                if (!textPrompt) {
+                    const xPercent = Math.round((clickCoordinates.x / img.naturalWidth) * 1024);
+                    const yPercent = Math.round((clickCoordinates.y / img.naturalHeight) * 1024);
+                    const xToken = `<loc${xPercent.toString().padStart(4, '0')}>`;
+                    const yToken = `<loc${yPercent.toString().padStart(4, '0')}>`;
+                    textPrompt = `Navigate to x=${xToken}, y=${yToken}`;
+                }
                 
                 // Prepare form data
                 const formData = new FormData();
@@ -631,8 +743,8 @@
                         </div>
                     `;
                     
-                    // Draw trajectories on image
-                    drawTrajectoriesOnImage(data.trajectories, clickCoordinates);
+                    // Draw predicted trajectories + ground truth on image
+                    drawTrajectoriesOnImage(data.trajectories, clickCoordinates, window.gtSub, window.gtFull);
                     
                     // Display results
                     document.getElementById('responseSection').style.display = 'block';
@@ -674,6 +786,7 @@
             
             checkServerHealth();
             getSteeringInstructions();
+            loadSampleList();
         };
     </script>
 </body>

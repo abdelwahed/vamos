@@ -725,6 +725,51 @@ async def get_interface():
             content={"error": "Interface file not found. Please ensure vlm_navigation_interface.html exists in the same directory as the server."}
         )
 
+# ---- Dataset sample browser (curated VALIDATION split) ----
+DEMO_SAMPLES_DIR = os.environ.get("VAMOS_DEMO_SAMPLES", "/scratch3/kha053/vamos/demo_samples")
+_demo_index = None
+
+def _load_demo_index():
+    global _demo_index
+    if _demo_index is None:
+        with open(os.path.join(DEMO_SAMPLES_DIR, "samples.json")) as f:
+            recs = json.load(f)
+        _demo_index = {int(r["id"]): r for r in recs}
+    return _demo_index
+
+@app.get("/dataset/samples")
+async def dataset_samples():
+    """List curated validation samples for the dropdown."""
+    try:
+        idx = _load_demo_index()
+    except Exception as e:
+        return JSONResponse(status_code=404, content={"error": f"demo samples not available: {e}"})
+    out = []
+    for r in sorted(idx.values(), key=lambda x: x["id"]):
+        t = (r.get("text") or "").replace("\n", " ")
+        out.append({"id": r["id"], "category": r["category"],
+                    "label": f'#{r["id"]:03d} [{r["category"]}] {t[:75]}'})
+    return {"count": len(out), "samples": out}
+
+@app.get("/dataset/sample/{sid}")
+async def dataset_sample(sid: int):
+    """Return one sample: image (base64) + prompt + ground-truth trajectory."""
+    try:
+        r = _load_demo_index()[int(sid)]
+    except Exception as e:
+        return JSONResponse(status_code=404, content={"error": f"sample {sid} not found: {e}"})
+    try:
+        with open(os.path.join(DEMO_SAMPLES_DIR, "imgs", r["image_file"]), "rb") as f:
+            b64 = base64.b64encode(f.read()).decode("ascii")
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": f"image read failed: {e}"})
+    return {
+        "id": r["id"], "category": r["category"], "text": r["text"],
+        "lang_goal": r["lang_goal"], "goal_2d": r["goal_2d"],
+        "gt_subsampled_2d": r["gt_subsampled_2d"], "gt_full_2d": r["gt_full_2d"],
+        "width": r["width"], "height": r["height"], "image_base64": b64,
+    }
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="VLM Navigation API Server")
     parser.add_argument("--host", type=str, default=None, help="Host to bind to")
